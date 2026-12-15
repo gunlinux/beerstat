@@ -27,9 +27,23 @@ const DLQ_EXCHANGE: &str = "dlq";
 const RECONNECT_DELAY: Duration = Duration::from_secs(5);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 
+fn init_sentry() -> Option<sentry::ClientInitGuard> {
+    let dsn = env::var("SENTRY_DSN").ok()?;
+    let dsn = dsn.trim();
+    if dsn.is_empty() {
+        return None;
+    }
+    let options = sentry::ClientOptions {
+        release: sentry::release_name!(),
+        ..Default::default()
+    };
+    Some(sentry::init((dsn, options)))
+}
+
 #[tokio::main]
 async fn main() {
     dotenvy::dotenv().ok();
+    let _sentry = init_sentry();
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
@@ -63,7 +77,10 @@ async fn main() {
             }
             result = consume(&config, &http) => match result {
                 Ok(()) => warn!("amqp stream ended, reconnecting"),
-                Err(err) => error!("consumer failed: {err:#}"),
+                Err(err) => {
+                    error!("consumer failed: {err:#}");
+                    sentry::integrations::anyhow::capture_anyhow(&err);
+                }
             },
         }
 
