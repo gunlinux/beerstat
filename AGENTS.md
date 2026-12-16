@@ -35,7 +35,7 @@ beerstat/
 │   ├── deploy.sh                   # server-side deploy script (over SSH)
 │   └── workflows/
 │       ├── code-quality.yaml       # fmt, clippy, tests
-│       └── deploy.yaml             # build image, ship, deploy on master
+│       └── deploy.yaml             # build image, ship, deploy on main
 ├── .env.example       # documented defaults; copy to .env
 ├── Dockerfile         # two-stage: rust:1.96-alpine (musl, static) -> scratch
 ├── .dockerignore
@@ -176,7 +176,7 @@ time in UTC. The queue is expected to carry donations only, so there is no
 GitHub Actions (`.github/workflows/code-quality.yaml`, workflow name
 `Rust code quality`) runs on every push: `cargo fmt --check`,
 `cargo clippy --all-targets -- -D warnings`, `cargo test`. When it passes on
-`master`, `deploy.yaml` builds and pushes the image to Docker Hub, then runs
+`main`, `deploy.yaml` builds and pushes the image to Docker Hub, then runs
 `.github/deploy.sh` on the server over SSH. Repository secrets:
 `DOCKERHUB_USERNAME`,
 `DOCKERHUB_TOKEN` and `PRIVATE_KEY_SSH` (authorized for `loki@gunlinux.ru`,

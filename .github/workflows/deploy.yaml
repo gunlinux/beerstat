@@ -1,6 +1,6 @@
 name: Deploy to Server
 
-# Fires when the "Rust code quality" workflow passes on master: build the
+# Fires when the "Rust code quality" workflow passes on main: build the
 # Docker image on the runner, push it to Docker Hub tagged with the commit
 # short SHA (plus `latest`), then run .github/deploy.sh on gunlinux.ru over
 # SSH, which pulls that tag and restarts the unit.
@@ -11,7 +11,7 @@ name: Deploy to Server
 on:
   workflow_run:
     workflows: ["Rust code quality"]
-    branches: [master]
+    branches: [main]
     types:
       - completed
 

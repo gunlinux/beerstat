@@ -6,7 +6,7 @@
 # DEPLOY_TAG=<commit short SHA> exported. CI has already pushed the public
 # image to Docker Hub, so this script only:
 #
-#   1. fast-forwards the deploy checkout to origin/master,
+#   1. fast-forwards the deploy checkout to origin/main,
 #   2. verifies the runtime `.env` exists (it is not in git),
 #   3. pulls the pushed image,
 #   4. installs deploy/beerstat.service with the tag and run uid baked in,
@@ -22,7 +22,7 @@
 set -euo pipefail
 
 REPO_DIR="/home/loki/projects/bot/beerstat"
-BRANCH="master"
+BRANCH="main"
 IMAGE="gunlinuxloki/beerstat"
 UNIT="beerstat"
 LEGACY_UNIT="bot@beer_consumer.service"

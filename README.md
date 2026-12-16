@@ -65,7 +65,7 @@ make release  # optimized binary in target/release/beerstat
 ## Deployment
 
 CI is the deployment: `.github/workflows/code-quality.yaml` runs on every push;
-when it passes on `master`, `.github/workflows/deploy.yaml` builds the Docker
+when it passes on `main`, `.github/workflows/deploy.yaml` builds the Docker
 image, pushes it to Docker Hub as `gunlinuxloki/beerstat:<short-sha>` (plus
 `latest`) and runs `.github/deploy.sh` on gunlinux.ru over SSH, which pulls that
 tag and restarts the unit.
@@ -77,7 +77,7 @@ On the server:
 
 | Item | Value |
 |---|---|
-| checkout | `/home/loki/projects/bot/beerstat` (`git reset --hard origin/master`) |
+| checkout | `/home/loki/projects/bot/beerstat` (`git reset --hard origin/main`) |
 | runtime config | `.env` in that checkout, gitignored, survives deploys |
 | image | `gunlinuxloki/beerstat:<short-sha>` (public Docker Hub) |
 | unit / container | `beerstat.service` / `beerstat` |
