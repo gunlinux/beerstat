@@ -11,7 +11,6 @@ anyhow = "1"
 chrono = "0.4"
 dotenvy = "0.15"
 futures-util = "0.3"
-lapin = "3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -19,6 +18,7 @@ sentry = { version = "0.40", default-features = false, features = ["anyhow", "ba
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+async-nats = "0.46.0"
 
 # Smallest possible container binary.
 [profile.release]

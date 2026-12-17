@@ -5,25 +5,20 @@ use std::env;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use async_nats::jetstream::{
+    self, AckKind,
+    consumer::{AckPolicy, DeliverPolicy},
+};
 use chrono::Utc;
 use futures_util::StreamExt;
-use lapin::{
-    BasicProperties, Channel, Connection, ConnectionProperties, Consumer,
-    options::{
-        BasicAckOptions, BasicConsumeOptions, BasicPublishOptions, BasicRejectOptions,
-        ConfirmSelectOptions, QueueDeclareOptions,
-    },
-    publisher_confirm::Confirmation,
-    types::{AMQPValue, FieldTable},
-};
 use tracing::{debug, error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 use crate::message::DonationPayload;
 
-const CONSUMER_TAG: &str = "beerstat";
-/// Dead-letter exchange owned by the producing side, not declared here.
-const DLQ_EXCHANGE: &str = "dlq";
+const DONATIONS_STREAM: &str = "DONATIONS";
+const DONATIONS_CONSUMER: &str = "beerstat";
+const DONATIONS_SUBJECT: &str = "donations.events";
 const RECONNECT_DELAY: Duration = Duration::from_secs(5);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -51,16 +46,10 @@ async fn main() {
         .init();
 
     let config = config::Config::from_env();
-    if env::var_os("RABBIT_VHOST").is_some() {
-        warn!(
-            "RABBIT_VHOST is ignored; put the virtual host in RABBIT_URL, e.g. amqp://host:5672/gunlinux_bot"
-        );
-    }
     info!(
-        queue = %config.queue,
-        dlq_routing_key = ?config.dlq_routing_key,
+        nats_url = %config.nats_url,
         donate_url = %config.donate_url,
-        twitch_queue = ?config.twitch_queue,
+        twitch_subject = ?config.twitch_subject,
         "starting beerstat consumer"
     );
 
@@ -76,7 +65,7 @@ async fn main() {
                 return;
             }
             result = consume(&config, &http) => match result {
-                Ok(()) => warn!("amqp stream ended, reconnecting"),
+                Ok(()) => warn!("nats stream ended, reconnecting"),
                 Err(err) => {
                     error!("consumer failed: {err:#}");
                     sentry::integrations::anyhow::capture_anyhow(&err);
@@ -123,80 +112,50 @@ async fn shutdown_signal() {
 }
 
 async fn consume(config: &config::Config, http: &reqwest::Client) -> Result<()> {
-    let connection = Connection::connect(&config.rabbit_url, ConnectionProperties::default())
+    let client = async_nats::connect(&config.nats_url)
         .await
-        .context("connect to rabbitmq")?;
-    let channel = connection.create_channel().await.context("open channel")?;
-
-    let mut arguments = FieldTable::default();
-    if let Some(routing_key) = &config.dlq_routing_key {
-        arguments.insert(
-            "x-dead-letter-exchange".into(),
-            AMQPValue::LongString(DLQ_EXCHANGE.into()),
-        );
-        arguments.insert(
-            "x-dead-letter-routing-key".into(),
-            AMQPValue::LongString(routing_key.clone().into()),
-        );
-    }
-
-    channel
-        .queue_declare(
-            &config.queue,
-            QueueDeclareOptions {
-                durable: true,
-                auto_delete: false,
+        .context("connect to nats")?;
+    let jetstream = jetstream::new(client.clone());
+    let stream = jetstream
+        .get_stream(DONATIONS_STREAM)
+        .await
+        .context("open DONATIONS stream")?;
+    let consumer = stream
+        .get_or_create_consumer(
+            DONATIONS_CONSUMER,
+            jetstream::consumer::pull::Config {
+                durable_name: Some(DONATIONS_CONSUMER.to_string()),
+                filter_subject: DONATIONS_SUBJECT.to_string(),
+                ack_policy: AckPolicy::Explicit,
+                deliver_policy: DeliverPolicy::All,
+                max_deliver: 10,
                 ..Default::default()
             },
-            arguments,
         )
         .await
-        .context(
-            "declare queue (an existing queue must have the same x-dead-letter-* arguments; \
-             the broker rejects a mismatching re-declare)",
-        )?;
+        .context("open DONATIONS consumer")?;
 
-    channel
-        .confirm_select(ConfirmSelectOptions::default())
-        .await
-        .context("enable publisher confirms")?;
+    info!(
+        stream = DONATIONS_STREAM,
+        consumer = DONATIONS_CONSUMER,
+        "consuming"
+    );
+    let mut messages = consumer.messages().await.context("start consuming")?;
 
-    info!(queue = %config.queue, dlq_routing_key = ?config.dlq_routing_key, "consuming");
-    let mut consumer: Consumer = channel
-        .basic_consume(
-            &config.queue,
-            CONSUMER_TAG,
-            BasicConsumeOptions::default(),
-            FieldTable::default(),
-        )
-        .await
-        .context("start consuming")?;
-
-    while let Some(delivery) = consumer.next().await {
+    while let Some(delivery) = messages.next().await {
         let delivery = delivery.context("receive delivery")?;
 
-        if let Err(err) = handle(config, http, &channel, &delivery.data).await {
-            if let Some(routing_key) = &config.dlq_routing_key {
-                warn!(
-                    error = %err,
-                    exchange = DLQ_EXCHANGE,
-                    routing_key = %routing_key,
-                    "handle failed, dead-lettering message"
-                );
-            } else {
-                warn!(error = %err, "handle failed, rejecting message (no DLQ configured)");
-            }
+        if let Err(err) = handle(config, http, &client, &delivery.payload).await {
+            warn!(error = %err, "handle failed, nacking message");
             delivery
-                .acker
-                .reject(BasicRejectOptions { requeue: false })
+                .ack_with(AckKind::Nak(None))
                 .await
-                .context("reject message")?;
+                .map_err(|e| anyhow::anyhow!("nack message: {e}"))?;
         } else {
             delivery
-                .acker
-                .ack(BasicAckOptions::default())
+                .ack()
                 .await
-                .context("ack message")?;
+                .map_err(|e| anyhow::anyhow!("ack message: {e}"))?;
         }
     }
 
@@ -206,7 +165,7 @@ async fn consume(config: &config::Config, http: &reqwest::Client) -> Result<()> 
 async fn handle(
     config: &config::Config,
     http: &reqwest::Client,
-    channel: &Channel,
+    nats: &async_nats::Client,
     payload: &[u8],
 ) -> Result<()> {
     let payload: DonationPayload =
@@ -226,21 +185,21 @@ async fn handle(
         .error_for_status()
         .context("donate endpoint returned an error")?;
 
-    if let Some(queue) = &config.twitch_queue {
-        announce(config, channel, &payload, queue).await;
+    if let Some(subject) = &config.twitch_subject {
+        announce(config, nats, &payload, subject).await;
     }
 
     Ok(())
 }
 
-/// Drop a chat announcement into the Twitch sender's queue. The donation is
-/// already recorded at this point, so failures are logged and swallowed rather
-/// than dead-lettering the message the API accepted.
+/// Drop a chat announcement into the Twitch sender's JetStream subject. The
+/// donation is already recorded at this point, so failures are logged and
+/// swallowed rather than nacking the message the API accepted.
 async fn announce(
     config: &config::Config,
-    channel: &Channel,
+    nats: &async_nats::Client,
     payload: &DonationPayload,
-    queue: &str,
+    subject: &str,
 ) {
     let message = payload.to_chat_message(&config.twitch_admin);
     let body = match serde_json::to_vec(&message) {
@@ -251,41 +210,13 @@ async fn announce(
         }
     };
 
-    let confirmation = channel
-        .basic_publish(
-            // Default exchange: the routing key is the queue name, so the
-            // announcement lands in the sender's queue whatever exchange
-            // bindings exist.
-            "",
-            queue,
-            BasicPublishOptions {
-                mandatory: true,
-                ..Default::default()
-            },
-            &body,
-            BasicProperties::default().with_content_type("application/json".into()),
-        )
-        .await;
-
-    match confirmation {
-        Ok(confirmation) => match confirmation.await {
-            Ok(Confirmation::Ack(returned) | Confirmation::Nack(returned)) => match returned {
-                Some(returned) => warn!(
-                    queue,
-                    reply_code = returned.reply_code,
-                    reply_text = %returned.reply_text,
-                    "twitch announcement not routed; is the queue declared?"
-                ),
-                None => debug!(queue, "twitch announcement published"),
-            },
-            Ok(Confirmation::NotRequested) => {
-                warn!(
-                    queue,
-                    "publisher confirms are off, announcement unconfirmed"
-                )
-            }
-            Err(err) => warn!(error = %err, queue, "twitch announcement not confirmed"),
-        },
-        Err(err) => warn!(error = %err, queue, "publish twitch announcement failed"),
+    if let Err(err) = nats.publish(subject.to_string(), body.into()).await {
+        warn!(error = %err, subject, "publish twitch announcement failed");
+        return;
     }
+    if let Err(err) = nats.flush().await {
+        warn!(error = %err, subject, "twitch announcement not flushed");
+        return;
+    }
+    debug!(subject, "twitch announcement published");
 }
