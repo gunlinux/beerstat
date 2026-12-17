@@ -44,10 +44,10 @@ fi
 
 # --- 2. Guard the runtime config ---------------------------------------------
 if [ ! -f .env ]; then
-    echo "ERROR: $REPO_DIR/.env is missing (RABBIT_URL, BEER_URL, ...) — refusing to deploy." >&2
+    echo "ERROR: $REPO_DIR/.env is missing (NATS_URL, BEER_URL, ...) — refusing to deploy." >&2
     exit 1
 fi
-for key in RABBIT_URL BEER_URL; do
+for key in NATS_URL BEER_URL; do
     if ! grep -qE "^ *$key=.+" .env; then
         echo "ERROR: $key is unset in .env — refusing to deploy." >&2
         exit 1
