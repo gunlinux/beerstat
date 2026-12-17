@@ -47,7 +47,6 @@ async fn main() {
 
     let config = config::Config::from_env();
     info!(
-        nats_url = %config.nats_url,
         donate_url = %config.donate_url,
         twitch_subject = ?config.twitch_subject,
         "starting beerstat consumer"
