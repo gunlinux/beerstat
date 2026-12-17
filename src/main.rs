@@ -111,10 +111,22 @@ async fn shutdown_signal() {
     }
 }
 
+fn nats_connect_options(dsn: &str) -> Result<(async_nats::ConnectOptions, async_nats::ServerAddr)> {
+    let addr: async_nats::ServerAddr = dsn
+        .parse()
+        .map_err(|e| anyhow::anyhow!("parse nats url: {e}"))?;
+    let options = match (addr.username(), addr.password()) {
+        (Some(user), Some(pass)) => {
+            async_nats::ConnectOptions::with_user_and_password(user.to_string(), pass.to_string())
+        }
+        _ => async_nats::ConnectOptions::default(),
+    };
+    Ok((options, addr))
+}
+
 async fn consume(config: &config::Config, http: &reqwest::Client) -> Result<()> {
-    let client = async_nats::connect(&config.nats_url)
-        .await
-        .context("connect to nats")?;
+    let (options, addr) = nats_connect_options(&config.nats_url)?;
+    let client = options.connect(addr).await.context("connect to nats")?;
     let jetstream = jetstream::new(client.clone());
     let stream = jetstream
         .get_stream(DONATIONS_STREAM)
@@ -219,4 +231,22 @@ async fn announce(
         return;
     }
     debug!(subject, "twitch announcement published");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::nats_connect_options;
+
+    #[test]
+    fn extracts_credentials_from_nats_url() {
+        let (_, addr) = nats_connect_options("nats://app:secret@host:4222").unwrap();
+        assert_eq!(addr.username(), Some("app"));
+        assert_eq!(addr.password(), Some("secret"));
+    }
+
+    #[test]
+    fn accepts_nats_url_without_credentials() {
+        let (_, addr) = nats_connect_options("nats://host:4222").unwrap();
+        assert_eq!(addr.username(), None);
+    }
 }
